@@ -1,0 +1,12 @@
+# One public entry point: HTTPS (certificate obtained automatically), /api -> API, everything else -> web app.
+{$PUBLIC_HOST} {
+	encode gzip
+
+	@api path /api/* /mcp /mcp/*
+	handle @api {
+		reverse_proxy api:5000
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}
