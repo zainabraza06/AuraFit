@@ -79,7 +79,9 @@ export function inferCatalogHints(lower) {
 }
 
 function inferGenderHint(lower) {
-  if (/\b(kids|children|child|junior|toddler|baby)\b/.test(lower)) return 'kids';
+  // "baby" alone is NOT a kids signal: "baby pink" / "baby blue" are shades (a query for a baby-pink suit used to be
+  // filtered to kids' products and returned only children's watches).
+  if (/\b(kids?|children|child|junior|toddler|infant|newborn)\b|\bbaby\s+(boys?|girls?|clothes|dress|suit|frock|romper)\b/.test(lower)) return 'kids';
   if (/\bunisex\b/.test(lower)) return 'unisex';
   if (/\b(women|womens|ladies|female|girls?)\b/.test(lower)) return 'women';
   if (/\b(men|mens|gents|male|boys?)\b/.test(lower)) return 'men';

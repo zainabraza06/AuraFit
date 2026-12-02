@@ -60,3 +60,10 @@ pipeline/.env
 observability/secrets/*.prod
 .model-cache/
 .tmp-tests/
+
+# SSH keys for the deploy VM: never commit
+*.key
+*.key.pub
+*.pub
+*.pem
+ssh-key-*

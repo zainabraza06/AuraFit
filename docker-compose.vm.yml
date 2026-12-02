@@ -1,0 +1,62 @@
+# Single public VM (e.g. Oracle Ampere A1, ARM): build on the machine, publish ONLY ports 80 and 443.
+#   docker compose -f docker-compose.yml -f docker-compose.vm.yml up -d --build
+# Needs a .env next to this file (never committed):
+#   PUBLIC_HOST=your.domain            (without a domain: <ip-with-dashes>.sslip.io)
+#   ATLAS_MONGO_URI='mongodb+srv://...' JWT_SECRET=... METRICS_TOKEN=... GRAFANA_ADMIN_PASSWORD=...
+# plus backend/.env with the API keys. Dashboards stay on 127.0.0.1: reach them through an SSH tunnel.
+services:
+  kafka:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+  rabbitmq:
+    ports: !reset []
+    restart: unless-stopped
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+  mongo: # used by the event pipeline only; the catalog and vector indexes live in Atlas
+    ports: !reset []
+    restart: unless-stopped
+  api:
+    ports: !override ["127.0.0.1:5000:5000"]
+    restart: unless-stopped
+    environment:
+      MONGO_URI: ${ATLAS_MONGO_URI:?set ATLAS_MONGO_URI in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN in .env}
+      FRONTEND_URL: https://${PUBLIC_HOST:?set PUBLIC_HOST in .env}
+  web:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: https://${PUBLIC_HOST}/api
+    restart: unless-stopped
+    depends_on: [api]
+  caddy:
+    image: caddy:2.8-alpine
+    ports: ["80:80", "443:443"]
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+    depends_on: [api, web]
+  prometheus:
+    ports: !override ["127.0.0.1:9090:9090"]
+    restart: unless-stopped
+  alertmanager:
+    ports: !override ["127.0.0.1:9093:9093"]
+    restart: unless-stopped
+  grafana:
+    ports: !override ["127.0.0.1:3001:3000"]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+
+volumes:
+  caddy-data:
+  caddy-config:

@@ -735,6 +735,48 @@ function relaxLabel(intent, c) {
   return c;
 }
 
+// ─── Similar alternatives ────────────────────────────────────────────────────
+// agenticRelax stops at the tightest level with at least one product, which is honest but can leave the shopper with a
+// single card. When that happens we ADD similar options under the strict result(s). Never relaxed here: budget, gender,
+// the colour family, and a distinctive silhouette (a lehenga search stays lehengas). Every card still states what differs.
+export const FEW_RESULTS = 6;
+
+/** Progressively looser search levels for the "similar options" top-up (pure: unit-tested). */
+export function similarLevels(intent) {
+  const specified = getSpecifiedConstraints(intent);
+  const colorMode = specified.has('colorFamily') ? 'family' : specified.has('colorExact') ? 'exact' : 'none';
+  const levels = [{ dropped: new Set(), colorMode }];
+  const dropped = new Set();
+  for (const c of buildUnifiedRelaxOrder(intent.constraintPriority || [])) {
+    if (c === 'color' || !specified.has(c)) continue;
+    if (c === 'dressStyle' && DISTINCTIVE_STYLES.includes(intent.dressStyle)) continue;
+    dropped.add(c);
+    levels.push({ dropped: new Set(dropped), colorMode });
+  }
+  return levels;
+}
+
+async function findSimilar(intent, already, need) {
+  const keyOf = (p) => `${p.brand}|${p.name}`.toLowerCase();
+  const seen = new Set(already.map(keyOf));
+  const out = [];
+  for (const level of similarLevels(intent)) {
+    if (out.length >= need) break;
+    const raw = await ClothingProduct.find(buildDBQuery(intent, level.dropped, level.colorMode)).select(SELECT_CLOTHING).limit(100).lean();
+    const fresh = raw.map(formatClothingForApi)
+      .filter((p) => !seen.has(keyOf(p)))
+      .map((p) => ({ p, s: scoreAgainstIntent(p, intent) }))
+      .sort((a, b) => b.s - a.s);
+    for (const { p } of fresh) {
+      if (out.length >= need) break;
+      if (seen.has(keyOf(p))) continue;
+      seen.add(keyOf(p));
+      out.push(p);
+    }
+  }
+  return out;
+}
+
 export async function agenticRelax(intent, { minResults = 1 } = {}) {
   const specified = getSpecifiedConstraints(intent);
   const dropped = new Set();
@@ -1058,6 +1100,7 @@ function describeMatch(product, intent) {
   }
   if (intent.fabric) {
     if (product.fabric && product.fabric.toLowerCase().includes(String(intent.fabric).toLowerCase())) matched.push(product.fabric);
+    else missed.push(`${product.fabric || 'unlisted'} fabric, not ${intent.fabric}`);
   }
   if (intent.occasion?.length) {
     const want = intent.occasion.map((x) => String(x).toLowerCase());
@@ -1144,7 +1187,10 @@ export async function getOutfitForQuery(intent) {
   });
 
   const pools = await fetchAccessoryPools(intent, accessoryPlan);
-  const top10 = ranked.slice(0, 10);
+  // Too few strict matches: add similar options after them (they never outrank a strict match).
+  const similar = products.length < FEW_RESULTS ? await findSimilar(intent, products, TARGET_RESULTS - products.length) : [];
+  const similarSet = new Set(similar);
+  const top10 = [...ranked, ...similar.map((product, i) => ({ product, rank: ranked.length + i + 1, reason: null }))].slice(0, 10);
   const dressRows = top10.map((r) => r.product);
 
   const catalogExtractionHealth = summarizeCatalogHealth(dressRows);
@@ -1178,6 +1224,7 @@ export async function getOutfitForQuery(intent) {
       rank: r.rank,
       matchReason,
       matchDetails: { matched: match.matched, missed: match.missed },
+      similar: similarSet.has(dress),
       shoe: shoePick
         ? {
             product: shoePick.product,
@@ -1191,10 +1238,14 @@ export async function getOutfitForQuery(intent) {
     });
   }
 
+  const strictCount = top10.length - similar.length;
   const tier = !relaxationMessage ? 'exact'
-    : top10.length >= 8 ? 'close'
-    : top10.length >= 4 ? 'similar'
+    : strictCount >= 8 ? 'close'
+    : strictCount >= 4 ? 'similar'
     : 'loose';
+  const message = similar.length
+    ? `${relaxationMessage || `Only ${strictCount} exact ${strictCount === 1 ? 'match' : 'matches'}.`} Also showing ${similar.length} similar ${similar.length === 1 ? 'option' : 'options'}; each one says what differs.`
+    : relaxationMessage;
 
   return {
     accessoryOnly: false,
@@ -1202,10 +1253,11 @@ export async function getOutfitForQuery(intent) {
     results,
     matchQuality: {
       tier,
-      totalFound: products.length,
-      message: relaxationMessage
+      totalFound: results.length,
+      strictMatches: strictCount,
+      message
     },
-    relaxationMessage,
+    relaxationMessage: message,
     refinementTrace: (trace || []).map((t) => ({ action: t.action, constraint: t.constraint || null, note: t.message })),
     catalogNote: catalogNote || null,   // LLM-generated mismatch banner (null = good match)
     catalogExtractionHealth,
