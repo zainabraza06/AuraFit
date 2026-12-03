@@ -1,0 +1,72 @@
+# Deploys to the single Oracle (ARM) VM after CI has passed on main.
+#
+# Why not the old "deploy" job in ci.yml: that one pulls x86 images from GHCR, and this VM is ARM (Ampere A1).
+# Here the VM builds its own images (native ARM, so nothing to cross-compile), via docker-compose.vm.yml.
+#
+# One-time setup (repository settings -> Secrets and variables -> Actions):
+#   secret   VM_SSH_KEY   private key of a DEPLOY-ONLY key pair (its public half is in the VM user's authorized_keys)
+#   variable VM_HOST      the VM's public IP or hostname
+#   variable VM_USER      ssh user (opc on Oracle Linux, ubuntu on Ubuntu)
+# The server keeps its own secrets in ~/aurafit/.env and ~/aurafit/backend/.env; this job never touches them.
+# Skipped (not failed) while VM_HOST is unset.
+name: Deploy to VM
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: deploy-vm
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.VM_HOST != '' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Configure SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.VM_SSH_KEY }}" > ~/.ssh/id_vm
+          chmod 600 ~/.ssh/id_vm
+          ssh-keyscan -H "${{ vars.VM_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Copy the code (tracked files only: the server's .env files are untouched)
+        run: |
+          SSH="ssh -i ~/.ssh/id_vm ${{ vars.VM_USER }}@${{ vars.VM_HOST }}"
+          $SSH 'mkdir -p ~/aurafit'
+          git archive --format=tar HEAD | gzip | $SSH 'tar xzf - -C ~/aurafit'
+
+      - name: Build on the VM and restart
+        run: |
+          ssh -i ~/.ssh/id_vm ${{ vars.VM_USER }}@${{ vars.VM_HOST }} '
+            set -e
+            cd ~/aurafit
+            docker compose -f docker-compose.yml -f docker-compose.vm.yml up -d --build --remove-orphans
+            docker image prune -f >/dev/null
+            echo "disk: $(df -h / | tail -1)"
+          '
+
+      - name: Smoke test (API on the VM, then the public HTTPS front door)
+        run: |
+          ssh -i ~/.ssh/id_vm ${{ vars.VM_USER }}@${{ vars.VM_HOST }} '
+            for i in $(seq 1 60); do
+              out=$(curl -fsS -m 5 localhost:5000/api/health 2>/dev/null) && { echo "$out"; exit 0; }
+              sleep 5
+            done
+            echo "API did not become healthy in 5 minutes" >&2
+            docker compose -f ~/aurafit/docker-compose.yml -f ~/aurafit/docker-compose.vm.yml logs --tail 40 api >&2
+            exit 1
+          '
+          HOST=$(ssh -i ~/.ssh/id_vm ${{ vars.VM_USER }}@${{ vars.VM_HOST }} "sed -n 's/^PUBLIC_HOST=//p' ~/aurafit/.env")
+          curl -fsS -m 20 "https://$HOST/api/health" >/dev/null && echo "public https ok: $HOST"
