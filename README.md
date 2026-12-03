@@ -2,13 +2,15 @@
 
 > A fashion discovery, outfit-recommendation and virtual try-on platform for the Pakistani market. AuraFit scrapes real products from Pakistani fashion retailers into four catalogs (clothing, shoes, jewellery, watches) and answers natural-language requests such as *"a green mehndi outfit with shoes, 8000 PKR in total"* with real, in-stock products and honest reasons. It has a Next.js web app, a Flutter mobile app, an agentic stylist (LangGraph + MCP), local semantic and visual search, and an event-driven ingestion pipeline (Kafka, RabbitMQ, Redis) with monitoring (Prometheus, Grafana, Alertmanager).
 
+**Live demo:** https://137-23-60-202.sslip.io (a single free Oracle Cloud ARM VM behind Caddy/HTTPS; the address is an `sslip.io` name for the VM's IP, so it is stable only while the VM keeps that IP). See [Deployment](#deployment-oracle-vm).
+
 ## At a glance
 
 | | |
 |---|---|
 | **Catalog (live, in stock)** | 3,315 products: clothing 2,051 · shoes 565 · jewellery 643 · watches 56 |
 | **Retailers** | 14 scraped live. Elan (15th) is configured but offline (its site returns HTTP 500; its TLS certificate had also expired) |
-| **Search quality** (35 judged queries) | precision@10 0.771 · recall 0.837 · MRR 0.948 · nDCG 0.880 |
+| **Search quality** (35 judged queries) | precision@10 0.785 · recall 0.853 · MRR 0.947 · nDCG 0.899 |
 | **Vector search** | Atlas Vector Search on 3 of 4 catalogs (free tier allows 3 indexes; watches, 56 items, stay in-process): recall@20 1.000 vs exact, same eval scores as before |
 | **Photo search** | same product type in the top 5 for 70% of photos, same catalog for 98% |
 | **Stylist agent** (13 graded tasks) | 13/13 pass: budget, colour, requested categories, grounding, stock, prompt-injection |
@@ -27,6 +29,7 @@ Every number above is measured by a script in this repo and explained in [docs/P
 - [Overview](#overview)
 - [Features](#features)
 - [Mobile App (Flutter)](#mobile-app-flutter)
+- [Deployment (Oracle VM)](#deployment-oracle-vm)
 - [Tech Stack](#tech-stack)
 - [Agentic Stylist and MCP](#agentic-stylist-and-mcp)
 - [Event-Driven Ingestion Pipeline](#event-driven-ingestion-pipeline)
@@ -201,6 +204,34 @@ Honest limits: tokens are in plain `shared_preferences` (use the keychain before
 
 ---
 
+## Deployment (Oracle VM)
+
+The live demo runs the whole stack on one Oracle Cloud **Ampere A1 (ARM) VM** (2 OCPU, 11 GB RAM, Oracle Linux): API, Next.js web app, Kafka, RabbitMQ, Redis, a MongoDB for the event pipeline, Prometheus, Grafana, Alertmanager and **Caddy**, which is the only thing exposed (ports 80/443, automatic HTTPS). The catalog and the vector indexes stay in MongoDB Atlas. Images are built on the VM itself (native ARM), from [docker-compose.vm.yml](docker-compose.vm.yml).
+
+```bash
+# on the VM (Docker + compose plugin installed; open TCP 80/443 in the Oracle security list; allow the VM's IP in Atlas)
+git clone <repo> aurafit && cd aurafit            # or copy the repo with `git archive`
+cp backend/.env.example backend/.env             # API keys (never committed)
+cat > .env <<'EOF'
+PUBLIC_HOST=<ip-with-dashes>.sslip.io            # or your own domain
+ATLAS_MONGO_URI='mongodb+srv://...'
+JWT_SECRET=<random>
+METRICS_TOKEN=<random>
+GRAFANA_ADMIN_PASSWORD=<random>
+EOF
+printf '%s' "<same METRICS_TOKEN>" > observability/secrets/metrics_token
+docker compose -f docker-compose.yml -f docker-compose.vm.yml up -d --build
+(cd backend && npm run vector:index)             # once per Atlas cluster, see Getting Started
+```
+
+Prometheus, Grafana and Alertmanager listen on `127.0.0.1` only: `ssh -L 3001:localhost:3001 <user>@<vm>` then open http://localhost:3001.
+
+**Automatic deploys.** [.github/workflows/deploy-vm.yml](.github/workflows/deploy-vm.yml) runs after CI succeeds on `main`: it copies the tracked files to the VM, rebuilds there, and smoke-tests `/api/health` on the VM and over public HTTPS. It needs a deploy-only SSH key (secret `VM_SSH_KEY`, public half in the VM user's `authorized_keys`) and the variables `VM_HOST` and `VM_USER`; it is skipped while `VM_HOST` is unset. Details and the exact commands: [docs/deploy.md](docs/deploy.md).
+
+Honest limits: one VM is a single point of failure (no backups of the pipeline MongoDB volume, no horizontal scaling); the free-tier VM has no SLA; the Atlas free tier allows 3 vector indexes (watches are served in-process); the first search after a restart takes about a minute while the models load.
+
+---
+
 ## Tech Stack
 
 | Layer | Technology |
@@ -284,7 +315,7 @@ Why each broker is here: [docs/why-these-brokers.md](docs/why-these-brokers.md).
 | Load test and consumer-crash tests | **Run and passing**, see [Results](#results) |
 | Monitoring | **Running**: Prometheus scrapes every replica; Grafana dashboards (39 validated queries); 10 alert rules routed through Alertmanager (delivery to a webhook verified) |
 | CI | **Passing on GitHub** (PRs #1-#3): tests on every push/PR, both Docker images build, and the end-to-end job brings up Kafka, RabbitMQ, Redis and MongoDB on a runner and passes the load test (5,500 events), the consumer-SIGKILL test (11,000 events, 0 lost, 0 duplicated), the feedback test and the shared-circuit-breaker test |
-| Search quality | **Measured**: 35 predicate-judged queries, P@10 0.771, recall 0.837, MRR 0.948, nDCG 0.880 (`npm run eval:search`); the baseline was restated downward after the eval itself was found to be lenient. Photo search: same product type in the top 5 for 70% of photos (`eval:visual`) |
+| Search quality | **Measured**: 35 predicate-judged queries, P@10 0.785, recall 0.853, MRR 0.947, nDCG 0.899 (`npm run eval:search`); the baseline was restated downward after the eval itself was found to be lenient. Photo search: same product type in the top 5 for 70% of photos (`eval:visual`) |
 | API performance | **Load-tested** (20 connections, real catalog): product list 924 req/s p97.5 37 ms, semantic search 63 req/s p97.5 571 ms; the test found and fixed an uncached "cached" endpoint. Details in [docs/PLAN.md](docs/PLAN.md) |
 | Security | SSRF guard on server-side fetches, upload validation (magic bytes), prompt-injection hardening, per-caller quotas on costly endpoints, 0 known production vulnerabilities (`npm audit`) |
 | Agent and MCP | **Verified live** and **measured** (`npm run eval:agent`: 13 tasks, 13/13 pass every programmatic check including budget, requested categories, grounding and prompt injection; one run, output varies). Verify-and-revise step catches budget overshoot and forgotten categories |
@@ -735,7 +766,7 @@ Everything that makes a quality claim has a script, a committed baseline and a t
 
 | Area | Command | Result |
 |---|---|---|
-| Text search (35 queries judged by attribute predicates over the *whole* catalog) | `npm run eval:search` | P@10 0.771 · recall 0.837 · MRR 0.948 · nDCG 0.880. Runs in the weekly workflow and fails on a regression |
+| Text search (35 queries judged by attribute predicates over the *whole* catalog) | `npm run eval:search` | P@10 0.785 · recall 0.853 · MRR 0.947 · nDCG 0.899. Runs in the weekly workflow and fails on a regression |
 | Search on shorter vectors | `eval:search` with `EMBEDDING_SEARCH_DIMS` | 256 dims 0.806 vs 1024 dims 0.809 (P@10, before the eval was tightened): 4× less data for no measurable loss; 128 is visibly worse |
 | Photo search index | `npm run eval:visual` | photo→photo: same catalog 98.0%, same product type 69.9% (top 5) |
 | Which image model | `npm run compare:clip` | general CLIP 0.537 · Marqo-FashionCLIP 0.571 · **FashionCLIP 0.585** (same-type, 672 photos); FashionCLIP chosen |
