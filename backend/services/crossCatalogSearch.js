@@ -33,7 +33,7 @@ export const CATALOGS = [
   {
     key: 'clothing',
     Model: ClothingProduct,
-    fields: 'embedding name brand category subCategory dressStyle description tags colors price gender images primaryColor occasion style productUrl inStock styleCode styleGroup'
+    fields: 'embedding name brand category subCategory dressStyle description tags colors price gender images primaryColor primaryExactColor exactColors fabric pieceDetails occasion style productUrl inStock styleCode styleGroup'
   },
   {
     key: 'shoes',
@@ -162,7 +162,7 @@ export async function searchAcrossCatalogs(signals, queryEmbedding, opts = {}) {
     const facet = facetAlignmentScore(signals, d, facetDataOf(d));
     // A query that names a product type ("choker", "heels", "watch") should rank that catalog first.
     const catalogAdj = hints.length ? (hints.includes(cat) ? CATALOG_HINT_BOOST : -CATALOG_HINT_BOOST) : 0;
-    const hybrid = hybridSearchScore(cos, facet, qlen, signals.hasStrongConstraints) + catalogAdj;
+    const hybrid = hybridSearchScore(cos, facet, qlen, signals.hasStrongConstraints, signals.facetCount) + catalogAdj;
     return { d, styleGroup: d.styleGroup, _catalog: cat, _cosine: cos, _facet: facet, _score: hybrid };
   });
 

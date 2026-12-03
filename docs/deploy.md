@@ -1,5 +1,47 @@
 # Deployment
 
+There are two deploy paths. **The one in use is the single ARM VM** (next section). The older x86 path (GHCR images over SSH, described
+further down) is kept for a conventional x86 Docker host and is skipped unless `DEPLOY_HOST` is set.
+
+## Single VM (Oracle Ampere A1, ARM): what is running
+
+- Everything runs from [docker-compose.vm.yml](../docker-compose.vm.yml) layered on `docker-compose.yml`, built **on the VM** (so images are native ARM).
+- Only Caddy publishes ports (80/443); it terminates HTTPS (certificate obtained automatically for `PUBLIC_HOST`, e.g. `137-23-60-202.sslip.io`) and routes `/api/*` and `/mcp` to the API and everything else to the Next.js container. The API, Kafka, RabbitMQ, Redis, MongoDB, Prometheus, Grafana and Alertmanager bind to `127.0.0.1` or stay on the internal Docker network.
+- Server-side secrets live in `~/aurafit/.env` (`PUBLIC_HOST`, `ATLAS_MONGO_URI`, `JWT_SECRET`, `METRICS_TOKEN`, `GRAFANA_ADMIN_PASSWORD`) and `~/aurafit/backend/.env` (API keys). Neither is in git, and the automatic deploy never overwrites them.
+- Oracle side: add an ingress rule for TCP 80 and 443 to the subnet's security list (22 is already open). Atlas side: allow the VM's public IP under Network Access.
+
+Day-to-day (on the VM, in `~/aurafit`):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.vm.yml ps
+docker compose -f docker-compose.yml -f docker-compose.vm.yml logs -f --tail 100 api
+docker compose -f docker-compose.yml -f docker-compose.vm.yml up -d --build api      # rebuild one service
+```
+
+### Automatic deploys (GitHub Actions)
+
+[.github/workflows/deploy-vm.yml](../.github/workflows/deploy-vm.yml) runs after the CI workflow succeeds on `main` (or by hand: Actions -> Deploy to VM -> Run workflow).
+It copies the tracked files to the VM, runs `docker compose ... up -d --build`, prunes old images, then checks `/api/health` on the VM and over public HTTPS.
+
+One-time setup. Use a **separate, deploy-only key**, never your personal key:
+
+```bash
+ssh-keygen -t ed25519 -N "" -C aurafit-github-actions-deploy -f ./vm_deploy_key
+# authorize its public half on the VM
+ssh -i <your-admin-key> <user>@<vm-ip> 'cat >> ~/.ssh/authorized_keys' < ./vm_deploy_key.pub
+# store the private half and the target as repository secrets / variables
+gh secret set VM_SSH_KEY < ./vm_deploy_key
+gh variable set VM_HOST --body <vm-ip>
+gh variable set VM_USER --body <user>          # opc on Oracle Linux, ubuntu on Ubuntu
+rm ./vm_deploy_key ./vm_deploy_key.pub         # the private key now only exists as the GitHub secret
+```
+
+Rotate by repeating this and removing the old line from `authorized_keys`. Keep your own admin SSH key outside the repository (for example `~/.ssh/`); the repo's `.gitignore` also blocks `*.key`, `*.pem` and `ssh-key-*`.
+
+Limits: one VM is a single point of failure; the pipeline MongoDB volume is not backed up; a deploy rebuilds on the VM, so it takes a few minutes and the API restarts (about a minute before semantic search answers fast again while the models load).
+
+## x86 Docker host via GHCR (older path)
+
 Every push to `main` runs: **test -> build and publish images -> end-to-end crash test -> deploy**.
 The deploy job SSHes to a Docker host, pulls the images built for that exact commit
 (`ghcr.io/<owner>/<repo>/{api,pipeline}:<git sha>`), restarts the stack with

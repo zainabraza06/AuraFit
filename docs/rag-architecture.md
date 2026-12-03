@@ -75,6 +75,20 @@ Approximate vs exact (`npm run bench:atlas`, 30 random products per catalog, top
 90-100 ms including the network round trip, which is slower than the warm in-process path (a few ms) but needs no memory for vectors,
 no cold-start load, and does not grow with the catalog.
 
+**Fabric, piece count and exact shade (facet scoring).** The embedding blurs hard facts a shopper states ("cambric", "2 piece", "baby pink"), so the
+hybrid re-rank now scores them explicitly, only when the query names them (other queries score exactly as before): fabric (14% of the facet score;
+a known different fabric scores 0.1, an unknown one 0.4), piece count (12%), and an exact-shade bonus inside the colour facet. A query that pins down
+three or more facts also lowers the embedding's weight in the blend. A first version penalised "different shade" and dropped "navy blue formal dress"
+from P@10 0.80 to 0.40, because shoes/watches/jewellery have no shade data and outranked the clothing that did: the shade rule is now symmetric.
+
+| Text search eval (35 golden queries) | Precision@10 | Recall@10 | MRR | nDCG@10 |
+|---|---|---|---|---|
+| Atlas, before facet scoring | 0.771 | 0.838 | 0.946 | 0.888 |
+| **Atlas + fabric / pieces / shade facets** | **0.785** | **0.853** | 0.947 | **0.899** |
+
+Example: "cambric fabric 2 piece shalwar kameez in baby pink with embroidery" now returns light-pink, Cambric, 2-piece suits first. Known gap: "pastel"
+is not a colour the engine understands, so "stitched 3 piece in pastel colours" still scores 0 on that golden query (3-piece is honoured, the colours are not).
+
 A lesson from the first run: forcing Atlas on the un-indexed watches catalog returned nothing (not an error), dropping watch queries to zero. Atlas is
 therefore only used where an index is reported queryable.
 

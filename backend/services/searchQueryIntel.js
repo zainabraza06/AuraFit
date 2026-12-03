@@ -88,6 +88,24 @@ function inferGenderHint(lower) {
   return null;
 }
 
+// Fabric and piece count are hard facts a shopper states ("cambric", "2 piece"): the embedding blurs them, so they are
+// scored explicitly. Longer names first so "cotton silk" is not read as just "cotton".
+const FABRICS = ['cotton silk', 'raw silk', 'cambric', 'lawn', 'cotton', 'chiffon', 'silk', 'khaddar', 'linen', 'organza', 'velvet', 'jersey', 'karandi', 'jacquard', 'wool', 'net', 'crinkle', 'chambray'];
+export function inferFabric(lower) {
+  for (const f of FABRICS) {
+    if (new RegExp(`(^|[^a-z])${f}(?=$|[^a-z])`).test(lower)) return f;
+  }
+  return null;
+}
+
+const WORD_NUM = { one: 1, two: 2, three: 3 };
+/** "2 piece", "3-piece", "3pc", "3p", "three piece" -> 1..3 (or null). */
+export function inferPieces(lower) {
+  const m = lower.match(/(?:^|[^a-z0-9])([1-3]|one|two|three)\s*-?\s*(?:piece|pieces|pcs?|p)(?=$|[^a-z])/);
+  if (!m) return null;
+  return WORD_NUM[m[1]] ?? Number(m[1]);
+}
+
 function inferFromMap(lower, map) {
   const found = [];
   for (const { kw, val } of map) {
@@ -119,6 +137,10 @@ export function analyzeSearchQuery(raw) {
   const genderHint = inferGenderHint(lower);
   const catalogHints = inferCatalogHints(lower);
   const hasStrongConstraints = hasExplicitColor && occasions.length > 0;
+  const fabric = inferFabric(lower);
+  const pieces = inferPieces(lower);
+  // How many separate things the shopper pinned down: with several, the facets (not the blurry embedding) should decide.
+  const facetCount = [hasExplicitColor, occasions.length > 0, garmentHints.length > 0, !!fabric, !!pieces].filter(Boolean).length;
   return {
     raw: q,
     lower,
@@ -128,7 +150,10 @@ export function analyzeSearchQuery(raw) {
     garmentHints,
     genderHint,
     catalogHints,
-    hasStrongConstraints
+    hasStrongConstraints,
+    fabric,
+    pieces,
+    facetCount
   };
 }
 
@@ -191,7 +216,10 @@ export function precomputeFacetData(product) {
     po: (product.occasion || []).map((o) => String(o).toLowerCase()),
     ds: String(product.dressStyle || '').toLowerCase(),
     sub: String(product.subCategory || '').toLowerCase(),
-    nm: String(product.name || '').toLowerCase()
+    nm: String(product.name || '').toLowerCase(),
+    fab: String(product.fabric || '').toLowerCase(),
+    pc: Number.isFinite(product.pieceDetails?.totalCount) ? product.pieceDetails.totalCount : null,
+    shades: [product.primaryExactColor, ...(product.exactColors || [])].filter(Boolean).map((c) => String(c).toLowerCase())
   };
 }
 
@@ -230,6 +258,11 @@ export function facetAlignmentScore(signals, product, fx = precomputeFacetData(p
       colScore = 0.55;
     } else if (fx.prim && want.has(fx.prim)) {
       colScore = 1;
+      // A specific shade ("baby pink", "navy blue"): the exact shade keeps the full score, every other product of the
+      // family gets the same slightly lower one. Deliberately NOT "different shade is penalised": catalogs without shade
+      // data (shoes, watches, jewellery) would then outrank clothing that has it.
+      const shade = signals.colorIntel.primaryExactColor;
+      if (shade && shade !== String(signals.colorIntel.primaryColor || '').toLowerCase() && !fx.shades.includes(shade)) colScore = 0.9;
     } else if (fx.plist.some((c) => want.has(c))) {
       colScore = 0.88;
     } else if (fx.prim && [...want].some((w) => w && w !== fx.prim)) {
@@ -254,23 +287,47 @@ export function facetAlignmentScore(signals, product, fx = precomputeFacetData(p
     kwScore = 0.35 + 0.65 * (hit / qWords.length);
   }
 
-  return parseFloat(
-    (occScore * 0.34 + colScore * 0.34 + garScore * 0.12 + kwScore * 0.2).toFixed(4)
-  );
+  const base = occScore * 0.34 + colScore * 0.34 + garScore * 0.12 + kwScore * 0.2;
+
+  // Fabric and piece count: only when the shopper named them, so queries without them score exactly as before.
+  let wFab = 0;
+  let fabScore = 0;
+  if (signals.fabric) {
+    wFab = 0.14;
+    if (fx.fab && fx.fab.includes(signals.fabric)) fabScore = 1;
+    else if (fx.hay.includes(signals.fabric)) fabScore = 0.85; // the listing's own text says so
+    else if (fx.fab) fabScore = 0.1; // a known, different fabric
+    else fabScore = 0.4; // unknown: neither confirm nor punish
+  }
+  let wPc = 0;
+  let pcScore = 0;
+  if (signals.pieces) {
+    wPc = 0.12;
+    const n = signals.pieces;
+    if (fx.pc === n) pcScore = 1;
+    else if (fx.pc != null) pcScore = 0.08;
+    else if (fx.sub.includes(`${n}-piece`) || fx.hay.includes(`${n} piece`) || fx.hay.includes(`${n}-piece`)) pcScore = 0.9;
+    else pcScore = 0.4;
+  }
+  const score = base * (1 - wFab - wPc) + fabScore * wFab + pcScore * wPc;
+  return parseFloat(score.toFixed(4));
 }
 
 /**
  * Weight on dense cosine similarity; rest is facet alignment.
  */
-export function semanticBlendWeight(queryLength, hasStrongConstraints) {
+export function semanticBlendWeight(queryLength, hasStrongConstraints, facetCount = 0) {
   const len = Math.max(0, Number(queryLength) || 0);
   let w = 0.38 + Math.min(1, len / 200) * 0.44;
   if (hasStrongConstraints && len < 48) w -= 0.12;
+  // A long query that pins down several facts (colour, fabric, piece count, garment...) is long because of those facts,
+  // not because it is vague: let the facets decide more than the embedding does.
+  if (facetCount >= 3) w -= 0.16;
   return Math.min(0.84, Math.max(0.34, w));
 }
 
-export function hybridSearchScore(cosine, facet, queryLength, hasStrongConstraints) {
-  const w = semanticBlendWeight(queryLength, hasStrongConstraints);
+export function hybridSearchScore(cosine, facet, queryLength, hasStrongConstraints, facetCount = 0) {
+  const w = semanticBlendWeight(queryLength, hasStrongConstraints, facetCount);
   return parseFloat((w * cosine + (1 - w) * facet).toFixed(4));
 }
 
