@@ -2,7 +2,7 @@
 
 > A fashion discovery, outfit-recommendation and virtual try-on platform for the Pakistani market. AuraFit scrapes real products from Pakistani fashion retailers into four catalogs (clothing, shoes, jewellery, watches) and answers natural-language requests such as *"a green mehndi outfit with shoes, 8000 PKR in total"* with real, in-stock products and honest reasons. It has a Next.js web app, a Flutter mobile app, an agentic stylist (LangGraph + MCP), local semantic and visual search, and an event-driven ingestion pipeline (Kafka, RabbitMQ, Redis) with monitoring (Prometheus, Grafana, Alertmanager).
 
-**Live demo:** https://137-23-60-202.sslip.io (a single free Oracle Cloud ARM VM behind Caddy/HTTPS; the address is an `sslip.io` name for the VM's IP, so it is stable only while the VM keeps that IP). See [Deployment](#deployment-oracle-vm).
+**Live demo:** https://aurafit-app.duckdns.org (a single free Oracle Cloud ARM VM behind Caddy/HTTPS; a DuckDNS name pointing at the VM's IP, so if the VM's IP changes, update the name at duckdns.org). See [Deployment](#deployment-oracle-vm).
 
 ## At a glance
 
@@ -213,7 +213,7 @@ The live demo runs the whole stack on one Oracle Cloud **Ampere A1 (ARM) VM** (2
 git clone <repo> aurafit && cd aurafit            # or copy the repo with `git archive`
 cp backend/.env.example backend/.env             # API keys (never committed)
 cat > .env <<'EOF'
-PUBLIC_HOST=<ip-with-dashes>.sslip.io            # or your own domain
+PUBLIC_HOST=aurafit-app.duckdns.org              # any domain pointing at the VM (or <ip-with-dashes>.sslip.io)
 ATLAS_MONGO_URI='mongodb+srv://...'
 JWT_SECRET=<random>
 METRICS_TOKEN=<random>
