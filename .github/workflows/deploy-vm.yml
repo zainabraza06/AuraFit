@@ -41,7 +41,7 @@ jobs:
           chmod 600 ~/.ssh/id_vm
           ssh-keyscan -H "${{ vars.VM_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
 
-      - name: Copy the code (tracked files only: the server's .env files are untouched)
+      - name: "Copy the code (tracked files only, so the server's .env files are untouched)"
         run: |
           SSH="ssh -i ~/.ssh/id_vm ${{ vars.VM_USER }}@${{ vars.VM_HOST }}"
           $SSH 'mkdir -p ~/aurafit'
