@@ -10,3 +10,9 @@
 		reverse_proxy web:3000
 	}
 }
+
+# PaperPilot: a separate compose project on this VM, reached over the shared "edge" network.
+paperpilot.duckdns.org {
+	encode gzip
+	reverse_proxy paperpilot-web:80
+}

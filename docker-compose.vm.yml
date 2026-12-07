@@ -45,6 +45,8 @@ services:
       - caddy-config:/config
     restart: unless-stopped
     depends_on: [api, web]
+    # "edge" is how this proxy reaches other apps on the same VM (see deploy/Caddyfile).
+    networks: [default, edge]
   prometheus:
     ports: !override ["127.0.0.1:9090:9090"]
     restart: unless-stopped
@@ -60,3 +62,8 @@ services:
 volumes:
   caddy-data:
   caddy-config:
+
+networks:
+  # Shared with other compose projects, so it is created outside this one:  docker network create edge
+  edge:
+    external: true
