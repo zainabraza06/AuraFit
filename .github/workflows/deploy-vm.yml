@@ -52,6 +52,7 @@ jobs:
           ssh -i ~/.ssh/id_vm ${{ vars.VM_USER }}@${{ vars.VM_HOST }} '
             set -e
             cd ~/aurafit
+            docker network inspect edge >/dev/null 2>&1 || docker network create edge
             docker compose -f docker-compose.yml -f docker-compose.vm.yml up -d --build --remove-orphans
             docker image prune -f >/dev/null
             echo "disk: $(df -h / | tail -1)"
