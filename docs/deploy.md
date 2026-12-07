@@ -6,7 +6,7 @@ further down) is kept for a conventional x86 Docker host and is skipped unless `
 ## Single VM (Oracle Ampere A1, ARM): what is running
 
 - Everything runs from [docker-compose.vm.yml](../docker-compose.vm.yml) layered on `docker-compose.yml`, built **on the VM** (so images are native ARM).
-- Only Caddy publishes ports (80/443); it terminates HTTPS (certificate obtained automatically for `PUBLIC_HOST`, e.g. `137-23-60-202.sslip.io`) and routes `/api/*` and `/mcp` to the API and everything else to the Next.js container. The API, Kafka, RabbitMQ, Redis, MongoDB, Prometheus, Grafana and Alertmanager bind to `127.0.0.1` or stay on the internal Docker network.
+- Only Caddy publishes ports (80/443); it terminates HTTPS (certificate obtained automatically for `PUBLIC_HOST`, e.g. `aurafit-app.duckdns.org`) and routes `/api/*` and `/mcp` to the API and everything else to the Next.js container. The API, Kafka, RabbitMQ, Redis, MongoDB, Prometheus, Grafana and Alertmanager bind to `127.0.0.1` or stay on the internal Docker network.
 - Server-side secrets live in `~/aurafit/.env` (`PUBLIC_HOST`, `ATLAS_MONGO_URI`, `JWT_SECRET`, `METRICS_TOKEN`, `GRAFANA_ADMIN_PASSWORD`) and `~/aurafit/backend/.env` (API keys). Neither is in git, and the automatic deploy never overwrites them.
 - Oracle side: add an ingress rule for TCP 80 and 443 to the subnet's security list (22 is already open). Atlas side: allow the VM's public IP under Network Access.
 
